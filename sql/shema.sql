@@ -200,3 +200,102 @@ WHERE m.status <> 'zakonczony'
    OR m.gole_gospodarzy IS NULL
    OR m.gole_gosci IS NULL
 ORDER BY m.kolejka, m.data_meczu;
+
+
+CREATE OR REPLACE VIEW v_skuteczni_zawodnicy AS
+SELECT
+    z.id_zawodnika , z.imie, z.nazwisko, ze.nazwa AS zespol, p.nazwa AS pozycja,
+    s.id_sezonu, s.nazwa AS sezon,
+    SUM(w.gole)   AS gole,
+    SUM(w.asysty) AS asysty,
+    SUM(w.minuty) AS minuty,
+    COUNT(w.id_meczu) AS mecze,
+    SUM(w.gole) + SUM(w.asysty) AS klasyfikacja_kanadyjska,
+    ROUND(SUM(w.gole)*1.0/NULLIF(COUNT(m.id_meczu),0), 2) AS goli_na_mecz,
+    ROUND(SUM(w.minuty)*1.0/NULLIF(SUM(w.asysty) + SUM(w.gole),0), 2) AS minuty_na_gol_lub_asyste
+FROM zawodnik z
+JOIN zespol ze ON z.id_zespolu = ze.id_zespolu
+JOIN pozycja p ON z.id_pozycji = p.id_pozycji
+JOIN wystep w ON z.id_zawodnika = w.id_zawodnika
+JOIN mecz m ON w.id_meczu = m.id_meczu
+JOIN sezon s ON s.id_sezonu = m.id_sezonu
+WHERE m.status = 'zakonczony'
+GROUP BY z.id_zawodnika, ze.nazwa, s.id_sezonu, p.nazwa
+HAVING COUNT(w.id_meczu) >= 1 AND (SUM(w.gole) + SUM(w.asysty)) >= 1
+ORDER BY minuty_na_gol_lub_asyste, goli_na_mecz DESC, klasyfikacja_kanadyjska DESC;
+
+
+CREATE OR REPLACE VIEW v_statystyki_sezon_zespol_pozycja AS
+SELECT
+    s.id_sezonu, s.nazwa AS sezon,
+    CASE GROUPING(ze.nazwa, p.nazwa)
+        WHEN 0 THEN 'Pozycja w klubie'
+        WHEN 1 THEN 'Podsumowanie klubu'
+        WHEN 3 THEN 'Podsumowanie sezonu'
+    END AS poziom_podsumowania,
+    CASE
+        WHEN GROUPING(ze.nazwa) = 1 THEN 'CAŁY SEZON'
+        ELSE ze.nazwa
+    END AS zespol,
+    CASE
+        WHEN GROUPING(ze.nazwa) = 1 THEN '-'
+        WHEN GROUPING(p.nazwa) = 1 THEN 'CAŁY KLUB'
+        ELSE p.nazwa
+    END AS pozycja,
+    COALESCE(SUM(w.gole), 0) AS suma_goli,
+    COALESCE(SUM(w.asysty), 0) AS suma_asyst,
+    COALESCE(SUM(w.minuty), 0) AS suma_minut,
+    COALESCE(SUM(w.zolte_kartki), 0) AS suma_zoltych_kartek
+FROM wystep w
+JOIN zawodnik z ON z.id_zawodnika = w.id_zawodnika
+JOIN zespol ze ON ze.id_zespolu = z.id_zespolu
+JOIN pozycja p ON p.id_pozycji = z.id_pozycji
+JOIN mecz m ON m.id_meczu = w.id_meczu
+JOIN sezon s ON s.id_sezonu = m.id_sezonu
+WHERE m.status = 'zakonczony'
+GROUP BY s.id_sezonu, s.nazwa, ROLLUP (ze.nazwa, p.nazwa)
+ORDER BY
+    s.nazwa,
+    GROUPING(ze.nazwa),
+    ze.nazwa,
+    GROUPING(p.nazwa),
+    p.nazwa;
+
+
+CREATE OR REPLACE VIEW v_zespoly_czyste_konta AS
+SELECT
+    t.id_sezonu, s.nazwa AS sezon, t.zespol, t.id_zespolu, t.czyste_konta
+FROM v_tabela_ligowa t
+JOIN sezon s ON t.id_sezonu = s.id_sezonu
+WHERE t.czyste_konta > 0
+ORDER BY t.czyste_konta DESC, t.id_sezonu, sezon;
+
+
+
+CREATE OR REPLACE VIEW v_ofensywa_zespolow AS
+SELECT
+    t.id_sezonu, s.nazwa AS sezon, t.zespol, t.id_zespolu, t.mecze, t.bramki_zdobyte, ROUND(t.bramki_zdobyte*1.0/NULLIF(t.mecze,0), 2) AS gole_na_mecz
+FROM v_tabela_ligowa t
+JOIN sezon s ON t.id_sezonu = s.id_sezonu
+WHERE t.bramki_zdobyte*1.0/NULLIF(t.mecze, 0) >= 1
+ORDER BY gole_na_mecz DESC, t.id_sezonu, sezon;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
