@@ -62,13 +62,14 @@ CREATE TABLE mecz (
 );
 
 CREATE TABLE wystep (
-    id_zawodnika    INTEGER NOT NULL REFERENCES zawodnik(id_zawodnika) ON DELETE CASCADE,
-    id_meczu        INTEGER NOT NULL REFERENCES mecz(id_meczu) ON DELETE CASCADE,
-    minuty          SMALLINT NOT NULL DEFAULT 0 CHECK (minuty BETWEEN 0 AND 130),
-    gole            SMALLINT NOT NULL DEFAULT 0 CHECK (gole >= 0),
-    asysty          SMALLINT NOT NULL DEFAULT 0 CHECK (asysty >= 0),
-    zolte_kartki    SMALLINT NOT NULL DEFAULT 0 CHECK (zolte_kartki BETWEEN 0 AND 2),
-    czerwona_kartka BOOLEAN  NOT NULL DEFAULT FALSE,
+    id_zawodnika       INTEGER NOT NULL REFERENCES zawodnik(id_zawodnika) ON DELETE CASCADE,
+    id_zespolu_w_meczu INTEGER NOT NULL REFERENCES zespol(id_zespolu) ON DELETE RESTRICT,
+    id_meczu           INTEGER NOT NULL REFERENCES mecz(id_meczu) ON DELETE CASCADE,
+    minuty             SMALLINT NOT NULL DEFAULT 0 CHECK (minuty BETWEEN 0 AND 130),
+    gole               SMALLINT NOT NULL DEFAULT 0 CHECK (gole >= 0),
+    asysty             SMALLINT NOT NULL DEFAULT 0 CHECK (asysty >= 0),
+    zolte_kartki       SMALLINT NOT NULL DEFAULT 0 CHECK (zolte_kartki BETWEEN 0 AND 2),
+    czerwona_kartka    BOOLEAN  NOT NULL DEFAULT FALSE,
     PRIMARY KEY (id_zawodnika, id_meczu)
 );
 
@@ -140,6 +141,118 @@ BEGIN
            p_gole_gospodarzy || ':' || p_gole_gosci;
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION waliduj_wystep()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    v_status  mecz.status%TYPE;
+    v_id_gospodarza mecz.id_gospodarza%TYPE;
+    v_id_goscia mecz.id_goscia%TYPE;
+    --v_id_sezonu mecz.id_sezonu%TYPE;
+    v_aktywny_klub zawodnik.id_zespolu%TYPE;
+    v_wymagaj_aktualnego_klubu BOOLEAN := FALSE;
+    v_sprawdz_aktualny_klub BOOLEAN := FALSE;
+BEGIN
+    SELECT m.status, m.id_gospodarza, m.id_goscia --, m.id_sezonu
+    INTO v_status, v_id_gospodarza, v_id_goscia --, v_id_sezonu
+    FROM mecz m
+    WHERE m.id_meczu = NEW.id_meczu;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Nie znaleziono meczu o id %.', NEW.id_meczu;
+    END IF;
+
+    IF v_status IS NULL OR v_status::text NOT IN ('w_trakcie', 'zakonczony') THEN
+        RAISE EXCEPTION 'Nie można zapisać występu dla meczu o ID %, niedozwolony status: %. Dozwolone statusy: w_trakcie, zakonczony.',
+        NEW.id_meczu, COALESCE(v_status::text, 'NULL');
+    END IF;
+
+    IF NEW.id_zespolu_w_meczu IS NULL OR
+       ((NEW.id_zespolu_w_meczu IS DISTINCT FROM v_id_goscia) AND
+       (NEW.id_zespolu_w_meczu IS DISTINCT FROM v_id_gospodarza)) THEN
+        RAISE EXCEPTION 'Klub o ID % nie bierze udziału w meczu o ID % (gospodarz: %, gość: %).',
+        NEW.id_zespolu_w_meczu, NEW.id_meczu, v_id_gospodarza, v_id_goscia;
+    END IF;
+
+    IF v_wymagaj_aktualnego_klubu THEN
+        IF TG_OP = 'INSERT' THEN
+            v_sprawdz_aktualny_klub := TRUE;
+        ELSIF OLD.id_zawodnika IS DISTINCT FROM NEW.id_zawodnika OR
+              OLD.id_meczu IS DISTINCT FROM NEW.id_meczu OR
+              OLD.id_zespolu_w_meczu IS DISTINCT FROM NEW.id_zespolu_w_meczu THEN
+            v_sprawdz_aktualny_klub := TRUE;
+        END IF;
+    END IF;
+
+    IF v_sprawdz_aktualny_klub THEN
+        SELECT z.id_zespolu
+        INTO v_aktywny_klub
+        FROM zawodnik z
+        WHERE NEW.id_zawodnika = z.id_zawodnika;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Nie znaleziono zawodnika o id %.', NEW.id_zawodnika;
+        END IF;
+
+        IF v_aktywny_klub IS DISTINCT FROM NEW.id_zespolu_w_meczu THEN
+            RAISE EXCEPTION 'Zawodnik o ID % należy aktualnie do klubu o ID %, a nie do klubu o ID %.',
+            NEW.id_zawodnika, v_aktywny_klub, NEW.id_zespolu_w_meczu;
+        END IF;
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.id_zawodnika IS DISTINCT FROM NEW.id_zawodnika OR
+           OLD.id_meczu IS DISTINCT FROM NEW.id_meczu OR
+           OLD.id_zespolu_w_meczu IS DISTINCT FROM NEW.id_zespolu_w_meczu THEN
+            IF EXISTS(
+                SELECT 1
+                FROM zdarzenie_meczowe zm
+                WHERE zm.id_meczu = OLD.id_meczu AND
+                      (zm.id_zawodnika = OLD.id_zawodnika OR
+                       zm.id_asystenta = OLD.id_zawodnika)
+            ) THEN
+                RAISE EXCEPTION 'Nie można zmienić meczu, zawodnika ani klubu dla występu (mecz ID %, zawodnik ID %), ponieważ istnieją już powiązane zdarzenia w tabeli zdarzenie_meczowe.',
+                OLD.id_meczu, OLD.id_zawodnika;
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_waliduj_wystep ON wystep;
+
+CREATE TRIGGER trg_waliduj_wystep
+BEFORE INSERT OR UPDATE ON wystep
+FOR EACH ROW EXECUTE FUNCTION waliduj_wystep();
+
+CREATE OR REPLACE FUNCTION waliduj_zdarzenie_meczowe()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    v_status mecz.status%TYPE;
+BEGIN
+    SELECT m.status
+    INTO v_status
+    FROM mecz m
+    WHERE m.id_meczu = NEW.id_meczu;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Nie znaleziono meczu o ID %.', NEW.id_meczu;
+    END IF;
+
+    IF v_status IS NULL OR v_status NOT IN ('w_trakcie', 'zakonczony') THEN
+        RAISE EXCEPTION 'Status meczu nie należy do dozwolonych (w_trakcie, zakonczony), status: %',
+            v_status;
+    end if;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_waliduj_wystep ON wystep;
+
+CREATE TRIGGER trg_waliduj_zdarzenie_meczowe
+BEFORE INSERT OR UPDATE ON zdarzenie_meczowe
+FOR EACH ROW EXECUTE FUNCTION waliduj_zdarzenie_meczowe();
 
 -- 1. Aktualna tabela ligowa (dla aktywnego lub dowolnego sezonu) — F-01, F-07
 CREATE OR REPLACE VIEW v_tabela_ligowa AS
@@ -279,23 +392,4 @@ FROM v_tabela_ligowa t
 JOIN sezon s ON t.id_sezonu = s.id_sezonu
 WHERE t.bramki_zdobyte*1.0/NULLIF(t.mecze, 0) >= 1
 ORDER BY gole_na_mecz DESC, t.id_sezonu, sezon;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
